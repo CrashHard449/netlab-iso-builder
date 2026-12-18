@@ -84,7 +84,6 @@ if [[ "$INCLUDE_METASPLOIT" == "1" ]]; then
 
   mkdir -p config/archives
   gpg --dearmor <"$tmp_key" >config/archives/metasploit.key.chroot
-  # Rapid7's repo uses the fixed suite name "lucid" regardless of Debian release.
   echo "deb [arch=${ARCH}] https://apt.metasploit.com lucid main" \
     >config/archives/metasploit.list.chroot
   MSF_KEY_READY=1
@@ -99,6 +98,8 @@ BOOT_PARAMS+=" live-config.locales=${LIVE_LOCALE}"
 BOOT_PARAMS+=" live-config.keyboard-layouts=${LIVE_KEYBOARD}"
 BOOT_PARAMS+=" live-config.timezone=${LIVE_TIMEZONE}"
 BOOT_PARAMS+=" live-config.user-default-groups=audio,cdrom,dip,floppy,video,plugdev,netdev,sudo,wireshark"
+# FIX: Explicitly set username, password, and autologin
+BOOT_PARAMS+=" live-config.username=live live-config.password=live live-config.autologin=yes"
 
 AREAS="main"
 [[ "$INCLUDE_FIRMWARE" == "1" ]] && AREAS="main non-free-firmware"
@@ -131,6 +132,9 @@ mkdir -p config/package-lists
 {
   cat <<'EOF'
 # --- base / headless ---
+live-boot
+live-config
+live-config-systemd
 systemd-sysv
 systemd-resolved
 openssh-server
@@ -187,7 +191,7 @@ cat >"$inc/etc/motd" <<'EOF'
 
   netlab — headless live image (nmap / tshark / bettercap / metasploit)
   Use only on systems and networks you are authorised to test.
-  Console login: user "live" (default live-config password: "live").
+  Console login: user "live" (password: "live").
   Tools need root:  sudo nmap ...   sudo bettercap ...   sudo msfconsole
 
 EOF
@@ -231,6 +235,16 @@ systemctl disable ssh || true
 EOF
   chmod +x config/hooks/live/0200-ssh.hook.chroot
 fi
+
+# FIX: Bulletproof user creation hook to ensure 'live' user exists with password
+cat >config/hooks/live/0300-user.hook.chroot <<'EOF'
+#!/bin/sh
+set -e
+id live >/dev/null 2>&1 || useradd -m -s /bin/bash live
+echo 'live:live' | chpasswd
+usermod -aG sudo,netdev,wireshark,plugdev live
+EOF
+chmod +x config/hooks/live/0300-user.hook.chroot
 
 ### Build ####################################################################
 info "Building ISO (this takes a while and needs several GB of disk)"
