@@ -1,36 +1,25 @@
 #!/usr/bin/env bash
 #
-# build-netlab-iso.sh — build a headless, CLI-only Debian live ISO with
-#   nmap, tshark, bettercap and (optionally) metasploit-framework.
-#
-# Run as root on a Debian (or Debian container/VM) host with:
-#   apt install live-build curl gnupg openssh-client
-#
-# Usage:
-#   sudo ./build-netlab-iso.sh
-#   sudo SSH_PUBKEY_FILE=~/.ssh/id_ed25519.pub ./build-netlab-iso.sh
-#   sudo INCLUDE_METASPLOIT=0 ./build-netlab-iso.sh        # Debian-archive only
-#   sudo MSF_KEY_FPR=<40-hex fingerprint> ./build-netlab-iso.sh   # non-interactive
-#
-# Only use the resulting image on systems/networks you own or are explicitly
-# authorised to test.
+# build-netlab-iso.sh — Cyberdeck Edition
+# Features: Hungarian layout, NetworkManager (nmtui), Qwen AI CLI, Persistence support.
 
 set -euo pipefail
 
-### Settings (override through the environment) ##############################
+### Settings #################################################################
 DIST="${DIST:-trixie}"
 ARCH="${ARCH:-amd64}"
 MIRROR="${MIRROR:-http://deb.debian.org/debian/}"
 SECURITY_MIRROR="${SECURITY_MIRROR:-http://deb.debian.org/debian-security/}"
 LIVE_HOSTNAME="${LIVE_HOSTNAME:-netlab}"
 LIVE_LOCALE="${LIVE_LOCALE:-en_US.UTF-8}"
-LIVE_KEYBOARD="${LIVE_KEYBOARD:-us}"
+# FIX: Default keyboard set to Hungarian
+LIVE_KEYBOARD="${LIVE_KEYBOARD:-hu}" 
 LIVE_TIMEZONE="${LIVE_TIMEZONE:-UTC}"
 INCLUDE_METASPLOIT="${INCLUDE_METASPLOIT:-1}"
-INCLUDE_FIRMWARE="${INCLUDE_FIRMWARE:-1}"      # common Wi-Fi/NIC firmware
+INCLUDE_FIRMWARE="${INCLUDE_FIRMWARE:-1}"
 MSF_KEY_URL="${MSF_KEY_URL:-https://apt.metasploit.com/metasploit-framework.gpg.key}"
-MSF_KEY_FPR="${MSF_KEY_FPR:-}"                 # pin the expected fingerprint
-SSH_PUBKEY_FILE="${SSH_PUBKEY_FILE:-}"         # your *public* key (optional)
+MSF_KEY_FPR="${MSF_KEY_FPR:-}"
+SSH_PUBKEY_FILE="${SSH_PUBKEY_FILE:-}"
 BUILD_DIR="${BUILD_DIR:-$PWD/netlab-build}"
 IMAGE_NAME="${IMAGE_NAME:-netlab-${DIST}-${ARCH}}"
 
@@ -44,7 +33,7 @@ for bin in lb curl gpg; do
 done
 [[ -e "$BUILD_DIR" ]] && die "$BUILD_DIR already exists; remove it or set BUILD_DIR"
 
-### Validate the optional SSH public key #####################################
+### Validate SSH key #########################################################
 if [[ -n "$SSH_PUBKEY_FILE" ]]; then
   [[ -f "$SSH_PUBKEY_FILE" ]] || die "SSH_PUBKEY_FILE not found: $SSH_PUBKEY_FILE"
   [[ $(stat -c %s "$SSH_PUBKEY_FILE") -lt 8192 ]] || die "key file suspiciously large"
@@ -56,7 +45,7 @@ fi
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 
-### Fetch + verify the Rapid7 signing key (before touching anything else) ####
+### Fetch Metasploit Key #####################################################
 MSF_KEY_READY=0
 if [[ "$INCLUDE_METASPLOIT" == "1" ]]; then
   info "Fetching Rapid7 (Metasploit) APT signing key"
@@ -92,13 +81,12 @@ fi
 ### lb config ################################################################
 info "Configuring live-build (${DIST}/${ARCH})"
 BOOT_PARAMS="boot=live components quiet"
-BOOT_PARAMS+=" console=tty0 console=ttyS0,115200n8"          # VGA + serial console
+BOOT_PARAMS+=" console=tty0 console=ttyS0,115200n8"
 BOOT_PARAMS+=" live-config.hostname=${LIVE_HOSTNAME}"
 BOOT_PARAMS+=" live-config.locales=${LIVE_LOCALE}"
 BOOT_PARAMS+=" live-config.keyboard-layouts=${LIVE_KEYBOARD}"
 BOOT_PARAMS+=" live-config.timezone=${LIVE_TIMEZONE}"
 BOOT_PARAMS+=" live-config.user-default-groups=audio,cdrom,dip,floppy,video,plugdev,netdev,sudo,wireshark"
-# FIX: Explicitly set username, password, and autologin
 BOOT_PARAMS+=" live-config.username=live live-config.password=live live-config.autologin=yes"
 
 AREAS="main"
@@ -149,6 +137,11 @@ wpasupplicant
 nano
 tmux
 less
+# --- NEW: Wi-Fi, AI, and Keyboard ---
+network-manager
+console-setup
+keyboard-configuration
+python3-pip
 # --- tools ---
 nmap
 tshark
@@ -164,22 +157,20 @@ EOF
 info "Writing image overlay files"
 inc=config/includes.chroot
 
-# DHCP on all wired NICs via systemd-networkd
+# DHCP on all wired AND wireless NICs via systemd-networkd (fallback)
 mkdir -p "$inc/etc/systemd/network"
-cat >"$inc/etc/systemd/network/20-wired.network" <<'EOF'
+cat >"$inc/etc/systemd/network/20-all.network" <<'EOF'
 [Match]
-Name=en* eth*
+Name=en* eth* wlan* wl*
 
 [Network]
 DHCP=yes
 EOF
 
-# Point /etc/resolv.conf at the resolved stub at boot
 mkdir -p "$inc/etc/tmpfiles.d"
 echo 'L+ /etc/resolv.conf - - - - /run/systemd/resolve/stub-resolv.conf' \
   >"$inc/etc/tmpfiles.d/resolv-stub.conf"
 
-# SSH: key-only, no root login
 mkdir -p "$inc/etc/ssh/sshd_config.d"
 cat >"$inc/etc/ssh/sshd_config.d/10-netlab.conf" <<'EOF'
 PasswordAuthentication no
@@ -189,19 +180,67 @@ EOF
 
 cat >"$inc/etc/motd" <<'EOF'
 
-  netlab — headless live image (nmap / tshark / bettercap / metasploit)
-  Use only on systems and networks you are authorised to test.
-  Console login: user "live" (password: "live").
+  netlab — Cyberdeck Edition (nmap / tshark / bettercap / metasploit)
+  Wi-Fi: sudo nmtui
+  AI:    qwen-chat
+  Split: tmux (Ctrl+b, then %)
   Tools need root:  sudo nmap ...   sudo bettercap ...   sudo msfconsole
 
 EOF
 
-# Optional: authorised SSH key for the live user (copied via /etc/skel)
 if [[ -n "$SSH_PUBKEY_FILE" ]]; then
   mkdir -p "$inc/etc/skel/.ssh"
   install -m 600 "$SSH_PUBKEY_FILE" "$inc/etc/skel/.ssh/authorized_keys"
   chmod 700 "$inc/etc/skel/.ssh"
 fi
+
+### Custom AI Script Drop-in ###############################################
+mkdir -p "$inc/usr/local/bin"
+cat >"$inc/usr/local/bin/qwen-chat" <<'PYEOF'
+#!/usr/bin/env python3
+import os, sys, json, urllib.request, urllib.error
+
+API_KEY_FILE = os.path.expanduser("~/.qwen_api_key")
+API_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions" # Change if using OpenRouter/etc
+MODEL = "qwen-plus" # Or qwen-turbo, qwen-max
+
+def get_key():
+    if os.path.exists(API_KEY_FILE):
+        with open(API_KEY_FILE, "r") as f: return f.read().strip()
+    key = input("Enter your Qwen/DashScope API Key: ").strip()
+    with open(API_KEY_FILE, "w") as f: f.write(key)
+    os.chmod(API_KEY_FILE, 0o600)
+    return key
+
+def chat(history):
+    key = get_key()
+    data = json.dumps({"model": MODEL, "messages": history}).encode()
+    req = urllib.request.Request(API_URL, data=data, headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read())["choices"][0]["message"]["content"]
+    except Exception as e:
+        return f"Error: {e}"
+
+if __name__ == "__main__":
+    print("Qwen CLI (Type 'exit' to quit, 'clear' to reset history)")
+    history = [{"role": "system", "content": "You are a helpful cybersecurity assistant."}]
+    while True:
+        try:
+            user_in = input("\nYou: ").strip()
+            if user_in.lower() in ["exit", "quit"]: break
+            if user_in.lower() == "clear": 
+                history = [history[0]]; print("History cleared."); continue
+            if not user_in: continue
+            history.append({"role": "user", "content": user_in})
+            print("Qwen: ", end="", flush=True)
+            response = chat(history)
+            print(response)
+            history.append({"role": "assistant", "content": response})
+        except KeyboardInterrupt:
+            print("\nBye!"); break
+PYEOF
+chmod +x "$inc/usr/local/bin/qwen-chat"
 
 ### Chroot hooks #############################################################
 mkdir -p config/hooks/live
@@ -210,16 +249,19 @@ cat >config/hooks/live/0100-base.hook.chroot <<'EOF'
 #!/bin/sh
 set -e
 systemctl enable systemd-networkd systemd-resolved
+# Enable NetworkManager for nmtui
+systemctl enable NetworkManager
 
-# Allow non-root packet capture for members of the "wireshark" group
 echo 'wireshark-common wireshark-common/install-setuid boolean true' | debconf-set-selections
 DEBIAN_FRONTEND=noninteractive dpkg-reconfigure wireshark-common
+
+# Install the openai python package for the AI script
+pip3 install --break-system-packages openai
 
 apt-get clean
 EOF
 chmod +x config/hooks/live/0100-base.hook.chroot
 
-# Only start sshd on boot if a key was baked in
 if [[ -n "$SSH_PUBKEY_FILE" ]]; then
   cat >config/hooks/live/0200-ssh.hook.chroot <<'EOF'
 #!/bin/sh
@@ -236,7 +278,6 @@ EOF
   chmod +x config/hooks/live/0200-ssh.hook.chroot
 fi
 
-# FIX: Bulletproof user creation hook to ensure 'live' user exists with password
 cat >config/hooks/live/0300-user.hook.chroot <<'EOF'
 #!/bin/sh
 set -e
